@@ -729,6 +729,7 @@ private struct ChannelMemberPreviewText: UIViewRepresentable {
     func updateUIView(_ label: UILabel, context: Context) { configure(label) }
 
     private func configure(_ label: UILabel) {
+        label.isUserInteractionEnabled = false
         label.text = text
         label.font = font
         label.textColor = UIColor(Palette.muted)
@@ -895,6 +896,7 @@ private struct VoiceDrawerHost: UIViewControllerRepresentable {
     let connected: Bool
     let expanded: Bool
     let travel: CGFloat
+    let availableHeight: CGFloat
     let reduceMotion: Bool
     let onExpanded: (Bool) -> Void
     let onTouch: (Bool) -> Void
@@ -902,7 +904,8 @@ private struct VoiceDrawerHost: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> VoiceDrawerController { VoiceDrawerController() }
     func updateUIViewController(_ controller: VoiceDrawerController, context: Context) {
         controller.configure(content: content, connected: connected, expanded: expanded, travel: travel,
-                             reduceMotion: reduceMotion, onExpanded: onExpanded, onTouch: onTouch)
+                             reduceMotion: reduceMotion, onExpanded: onExpanded, onTouch: onTouch,
+                             availableHeight: availableHeight)
     }
     static func dismantleUIViewController(_ controller: VoiceDrawerController, coordinator: ()) { controller.cancelMotion() }
 }
@@ -946,11 +949,13 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
     private var expanded = false
     private var automaticallyClosing = false
     private var travel: CGFloat = 0
+    private var availableHeight: CGFloat = 0
     private var reduceMotion = false
     private var dragOrigin: CGFloat = 0
     private var dragTravel: CGFloat = 0
     private var gestureValid = false
-    private var lastSize = CGSize.zero
+    private var lastBoundsSize = CGSize.zero
+    private var lastContainerSize = CGSize.zero
     private var onExpanded: (Bool) -> Void = { _ in }
     private var onTouch: (Bool) -> Void = { _ in }
     private lazy var pan: DrawerPanRecognizer = {
@@ -966,7 +971,7 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
     override func loadView() { view = DrawerHitView() }
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.clipsToBounds = true
+        view.clipsToBounds = false
         view.addSubview(pane)
         pane.backgroundColor = UIColor(Palette.bottom)
         pane.accessibilityIdentifier = "voice-drawer"
@@ -987,15 +992,16 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
         view.addGestureRecognizer(pan)
     }
     func configure(content: AnyView, connected: Bool, expanded: Bool, travel: CGFloat, reduceMotion: Bool,
-                   onExpanded: @escaping (Bool) -> Void, onTouch: @escaping (Bool) -> Void) {
+                   onExpanded: @escaping (Bool) -> Void, onTouch: @escaping (Bool) -> Void,
+                   availableHeight: CGFloat = 0) {
         loadViewIfNeeded()
         let connectionChanged = self.connected != connected
-        let resized = self.travel != travel
+        let resized = self.travel != travel || abs(self.availableHeight - availableHeight) > 0.5
         let changed = self.expanded != (connected && expanded)
         let continueClosing = automaticallyClosing && !(connected && expanded)
         let stopAnimation = reduceMotion && !self.reduceMotion
         self.connected = connected; self.expanded = connected && expanded
-        self.travel = travel; self.reduceMotion = reduceMotion
+        self.travel = travel; self.availableHeight = availableHeight; self.reduceMotion = reduceMotion
         self.onExpanded = onExpanded; self.onTouch = onTouch
         host.rootView = content
         if connectionChanged || resized {
@@ -1013,15 +1019,36 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard lastSize != view.bounds.size else { return }
-        lastSize = view.bounds.size
+        let containerSize = CGSize(width: view.bounds.width, height: containerHeight)
+        guard lastBoundsSize != view.bounds.size || lastContainerSize != containerSize else { return }
+        let containerChanged = lastContainerSize != containerSize
+        let frame = presentationFrame
+        let collapsed = collapsedHeight
+        let previousOffset = frame.height > collapsed ? frame.height - collapsed : lastBoundsSize.height - frame.minY - collapsed
+        let wasAnimating = animator != nil
         let continueClosing = automaticallyClosing
-        cancelMotion()
-        pan.isEnabled = connected && travel > 0
-        if continueClosing {
-            automaticallyClosing = true
-            settle(velocity: 0)
-        } else { render(expanded && connected ? travel : 0) }
+        lastBoundsSize = view.bounds.size
+        lastContainerSize = containerSize
+        if containerChanged {
+            cancelMotion()
+            pan.isEnabled = connected && travel > 0
+            if continueClosing {
+                automaticallyClosing = true
+                settle(velocity: 0)
+            } else { render(expanded && connected ? travel : 0) }
+        } else {
+            if let animator {
+                animator.stopAnimation(true)
+                self.animator = nil
+            }
+            pan.isEnabled = connected && travel > 0
+            render(previousOffset)
+            let target: CGFloat = connected && expanded ? travel : 0
+            if !gestureValid && (wasAnimating || continueClosing || abs(target - previousOffset) > 0.5) {
+                automaticallyClosing = continueClosing
+                settle(velocity: 0)
+            }
+        }
     }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -1041,16 +1068,18 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
         stopSpring()
         releaseClickBlock()
     }
+    private var containerHeight: CGFloat { availableHeight > 0 ? availableHeight : view.bounds.height }
+    private var collapsedHeight: CGFloat { min(64, containerHeight) }
     private var presentationFrame: CGRect {
         animator == nil ? pane.frame : (pane.layer.presentation()?.frame ?? springOrigin)
     }
     private var offset: CGFloat {
         let frame = presentationFrame
-        let collapsed = min(64, view.bounds.height)
+        let collapsed = collapsedHeight
         // Keep the visible drawer height when an error banner or window change resizes the container.
         return frame.height > collapsed ? frame.height - collapsed : view.bounds.height - frame.minY - collapsed
     }
-    private var resistanceLimit: CGFloat { min(16, max(0, view.bounds.height - 64 - travel)) }
+    private var resistanceLimit: CGFloat { min(16, max(0, containerHeight - collapsedHeight - travel)) }
     private func releaseClickBlock() {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.gestureValid else { return }
@@ -1058,10 +1087,10 @@ final class VoiceDrawerController: UIViewController, UIGestureRecognizerDelegate
         }
     }
     private func render(_ offset: CGFloat) {
-        let collapsed = min(64, view.bounds.height)
-        let height = min(view.bounds.height, collapsed + max(0, offset))
+        let collapsed = collapsedHeight
+        let height = min(containerHeight, collapsed + max(0, offset))
         // Keep SwiftUI's content laid out at its expanded size; only reveal it as the pane rises.
-        host.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: min(view.bounds.height, collapsed + travel))
+        host.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: min(containerHeight, collapsed + travel))
         pane.frame = CGRect(x: 0, y: view.bounds.height - height - min(0, offset), width: view.bounds.width, height: height)
     }
     private func stopSpring() {
@@ -1646,10 +1675,14 @@ struct HomeView: View {
         .background(Palette.background.ignoresSafeArea())
         .background(privateChatLink)
         .overlay(
-            ChannelPrivateChatSource(transition: channelPrivateChatTransition)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            Group {
+                if client.connected {
+                    ChannelPrivateChatSource(transition: channelPrivateChatTransition)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
         )
         .background(GeometryReader { proxy in
             Color.clear
@@ -1675,19 +1708,6 @@ struct HomeView: View {
         .onChange(of: avatarSelection?.id) { _ in client.endPushToTalk() }
         .onChange(of: avatarClearPresented) { _ in client.endPushToTalk() }
         .navigationBarHidden(true)
-        .actionSheet(isPresented: Binding(get: { deletingBookmark != nil }, set: { if !$0 { deletingBookmark = nil } })) {
-            ActionSheet(
-                title: Text(L10n.string("bookmark_delete_title")),
-                message: deletingBookmark.map { Text(L10n.format("bookmark_delete_message", $0.title)) },
-                buttons: [
-                    .destructive(Text(L10n.string("bookmark_delete_title"))) {
-                        if let bookmark = deletingBookmark { client.deleteBookmark(bookmark) }
-                        deletingBookmark = nil
-                    },
-                    .cancel(Text(L10n.string("action_cancel"))) { deletingBookmark = nil }
-                ]
-            )
-        }
         .sheet(item: activeHomeSheet, onDismiss: {
             if channelSheet.active {
                 let next = channelSheet.didDismiss(snapshot: client.state)
@@ -1895,7 +1915,21 @@ struct HomeView: View {
                         .padding(.horizontal, 16)
                 }
             }.padding(.top, PageTitle.inset).padding(.bottom, 16)
-        }.background(Palette.background)
+        }
+        .background(Palette.background)
+        .actionSheet(isPresented: Binding(get: { deletingBookmark != nil }, set: { if !$0 { deletingBookmark = nil } })) {
+            ActionSheet(
+                title: Text(L10n.string("bookmark_delete_title")),
+                message: deletingBookmark.map { Text(L10n.format("bookmark_delete_message", $0.title)) },
+                buttons: [
+                    .destructive(Text(L10n.string("bookmark_delete_title"))) {
+                        if let bookmark = deletingBookmark { client.deleteBookmark(bookmark) }
+                        deletingBookmark = nil
+                    },
+                    .cancel(Text(L10n.string("action_cancel"))) { deletingBookmark = nil }
+                ]
+            )
+        }
     }
     private var empty: some View {
         VStack(spacing: 16) {
@@ -2175,6 +2209,10 @@ struct HomeView: View {
     }
     private func voiceDrawer(availableHeight: CGFloat) -> some View {
         let travel = Self.drawerTravel(availableHeight: availableHeight)
+        let collapsedHeight = min(64, availableHeight)
+        let hostHeight = (client.connected && drawerExpanded)
+            ? min(availableHeight, collapsedHeight + travel)
+            : collapsedHeight
         return VoiceDrawerHost(
             content: AnyView(VStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -2208,9 +2246,9 @@ struct HomeView: View {
                 .foregroundColor(Color(hex: 0xF2F3F5)).background(Palette.bottom)
                 .environment(\.sizeCategory, sizeCategory).environment(\.locale, language.locale)
                 .compatTint(Palette.accent).ignoresSafeArea(.container)),
-            connected: client.connected, expanded: drawerExpanded, travel: travel, reduceMotion: reduceMotion,
-            onExpanded: setDrawerExpanded, onTouch: { drawerBlocksClick = $0 })
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            connected: client.connected, expanded: drawerExpanded, travel: travel, availableHeight: availableHeight,
+            reduceMotion: reduceMotion, onExpanded: setDrawerExpanded, onTouch: { drawerBlocksClick = $0 })
+            .frame(maxWidth: .infinity, height: hostHeight)
     }
     private func drawerPage<Content: View>(_ content: Content) -> AnyView {
         AnyView(content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
