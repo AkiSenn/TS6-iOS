@@ -2248,7 +2248,8 @@ struct HomeView: View {
                 .compatTint(Palette.accent).ignoresSafeArea(.container)),
             connected: client.connected, expanded: drawerExpanded, travel: travel, availableHeight: availableHeight,
             reduceMotion: reduceMotion, onExpanded: setDrawerExpanded, onTouch: { drawerBlocksClick = $0 })
-            .frame(maxWidth: .infinity, height: hostHeight)
+            .frame(maxWidth: .infinity)
+            .frame(height: hostHeight)
     }
     private func drawerPage<Content: View>(_ content: Content) -> AnyView {
         AnyView(content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
