@@ -2934,7 +2934,7 @@ struct ChannelEditView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section(selection.channel.name) {
+                Section(header: Text(selection.channel.name)) {
                     field("channel_edit_name") {
                         TextField("", text: $name).accessibilityLabel(L10n.string("channel_edit_name"))
                     }
@@ -3264,7 +3264,7 @@ struct ConnectView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section(L10n.string("server_section")) {
+                Section(header: Text(L10n.string("server_section"))) {
                     TextField(L10n.string("bookmark_name_optional"), text: $title)
                     TextField(L10n.string("server_address"), text: $host).autocapitalization(.none).disableAutocorrection(true).keyboardType(.URL)
                     TextField(L10n.string("server_port"), text: $port).keyboardType(.numberPad)
