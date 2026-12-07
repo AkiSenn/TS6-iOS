@@ -152,7 +152,7 @@ final class PhoneAudio: @unchecked Sendable {
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
             }
         }
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
         try session.setPreferredSampleRate(48_000)
         try session.setPreferredIOBufferDuration(0.02)
         mark("session_configuration")

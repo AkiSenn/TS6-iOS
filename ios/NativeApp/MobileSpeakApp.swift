@@ -378,7 +378,7 @@ struct AvatarCropPage: View {
             }
             .navigationTitle(L10n.string("avatar_crop_title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.string("action_cancel"), action: onDismiss).disabled(saving) } }
+            .navigationBarItems(leading: Button(L10n.string("action_cancel"), action: onDismiss).disabled(saving))
         }.navigationViewStyle(StackNavigationViewStyle()).compatInteractiveDismissDisabled(saving)
     }
 }
@@ -1372,7 +1372,6 @@ final class DrawerNavigationController: UINavigationController, UINavigationCont
         delegate = self
         setNavigationBarHidden(true, animated: false)
         interactivePopGestureRecognizer?.isEnabled = false
-        if #available(iOS 26.0, *) { interactiveContentPopGestureRecognizer?.isEnabled = false }
         view.backgroundColor = UIColor(Palette.bottom)
         view.clipsToBounds = true
         home.view.backgroundColor = UIColor(Palette.bottom)
@@ -2501,11 +2500,7 @@ struct ChannelCreateView: View {
             }
             .navigationTitle(L10n.string(selection.parent == nil ? "channel_create_title" : "channel_create_child"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() }.disabled(request != nil)
-                }
-            }
+            .navigationBarItems(leading: Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() }.disabled(request != nil))
         }.navigationViewStyle(StackNavigationViewStyle())
             .compatInteractiveDismissDisabled(request != nil)
             .onChange(of: client.channelCommandResults["create"]) { result in
@@ -2635,13 +2630,9 @@ struct ChannelMoveView: View {
             }
             .navigationTitle(L10n.string(choosingParent ? "channel_choose_parent" : "channel_move_title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action_cancel")) {
-                        if choosingParent { choosingParent = false } else { presentationMode.wrappedValue.dismiss() }
-                    }.disabled(request != nil)
-                }
-            }
+            .navigationBarItems(leading: Button(L10n.string("action_cancel")) {
+                if choosingParent { choosingParent = false } else { presentationMode.wrappedValue.dismiss() }
+            }.disabled(request != nil))
         }.navigationViewStyle(StackNavigationViewStyle())
             .compatInteractiveDismissDisabled(request != nil)
             .onChange(of: client.channelCommandResults["move"]) { result in
@@ -2987,11 +2978,7 @@ struct ChannelEditView: View {
             }
             .navigationTitle(L10n.string("channel_edit_title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() }.disabled(request != nil)
-                }
-            }
+            .navigationBarItems(leading: Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() }.disabled(request != nil))
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .compatInteractiveDismissDisabled(request != nil)
@@ -3252,13 +3239,11 @@ struct NicknameEditor: View {
                 }
             }
             .navigationTitle(L10n.string("profile_nickname_edit")).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.string("action_save")) { submitted = client.saveNickname(draft) }
-                        .disabled(client.nicknameSaving).accessibilityIdentifier("nickname-save")
-                }
-            }
+            .navigationBarItems(
+                leading: Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() },
+                trailing: Button(L10n.string("action_save")) { submitted = client.saveNickname(draft) }
+                    .disabled(client.nicknameSaving).accessibilityIdentifier("nickname-save")
+            )
         }
         .onChange(of: client.profile) { profile in
             if profile.requestId == submitted && !client.nicknameSaving && client.nicknameSaveError == nil { presentationMode.wrappedValue.dismiss() }
@@ -3298,7 +3283,7 @@ struct ConnectView: View {
                     if let error = formError { Text(LocalizedNotice.source(of: error)?.text ?? error.localizedDescription).foregroundColor(.red) }
                 }
             }.navigationTitle(L10n.string(bookmark == nil ? "bookmark_add_server" : "bookmark_edit_server")).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() } } }
+                .navigationBarItems(leading: Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() })
         }.onAppear {
             let url = URLComponents(string: "ts://" + client.address)
             host = bookmark?.host ?? url?.host ?? ""; port = String(bookmark?.port ?? UInt16(url?.port ?? 9987))
