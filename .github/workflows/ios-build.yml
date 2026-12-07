@@ -10,7 +10,7 @@ on:
 jobs:
   build:
     name: Build TS6.app (unsigned)
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout
