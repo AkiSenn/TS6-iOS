@@ -1457,6 +1457,111 @@ struct HomeView: View {
     @State private var channelMemberListPanning = false
     @State private var channelMemberListHeight: CGFloat = 52
     @State private var viewportHeight = UIScreen.main.bounds.height
+
+    private enum HomeSheet: Identifiable {
+        case connect
+        case editBookmark(Bookmark)
+        case channel(Channel)
+        case createRootChannel(ChannelCreation)
+        case avatar(AvatarSelectionRequest)
+        case nickname
+
+        var id: String {
+            switch self {
+            case .connect: return "connect"
+            case .editBookmark(let bookmark): return "editBookmark-\(bookmark.id.uuidString)"
+            case .channel(let channel): return "channel-\(channel.id)"
+            case .createRootChannel(let creation): return "createRootChannel-\(creation.id.uuidString)"
+            case .avatar(let request): return "avatar-\(request.id)"
+            case .nickname: return "nickname"
+            }
+        }
+    }
+
+    private enum ChannelSubSheet: Identifiable {
+        case edit(ChannelEditSelection)
+        case createChild(ChannelCreation)
+        case move(ChannelEditSelection)
+
+        var id: String {
+            switch self {
+            case .edit(let selection): return "edit-\(selection.id)"
+            case .createChild(let creation): return "createChild-\(creation.id.uuidString)"
+            case .move(let selection): return "move-\(selection.id)"
+            }
+        }
+    }
+
+    private enum ChannelSheetAlert: Identifiable {
+        case confirmDelete(ChannelEditSelection)
+        case deleteError(String)
+
+        var id: String {
+            switch self {
+            case .confirmDelete(let selection): return "confirmDelete-\(selection.id)"
+            case .deleteError(let message): return "deleteError-\(message)"
+            }
+        }
+    }
+
+    private var activeHomeSheet: Binding<HomeSheet?> {
+        Binding(
+            get: {
+                if let channel = channelSheet.selected { return .channel(channel) }
+                if let bookmark = editingBookmark { return .editBookmark(bookmark) }
+                if let creation = rootChannelCreation { return .createRootChannel(creation) }
+                if let request = avatarSelection { return .avatar(request) }
+                if nicknamePresented { return .nickname }
+                if showConnect { return .connect }
+                return nil
+            },
+            set: { next in
+                if next == nil {
+                    channelSheet.selected = nil
+                    editingBookmark = nil
+                    rootChannelCreation = nil
+                    avatarSelection = nil
+                    nicknamePresented = false
+                    showConnect = false
+                }
+            }
+        )
+    }
+
+    private var activeChannelSubSheet: Binding<ChannelSubSheet?> {
+        Binding(
+            get: {
+                if let selection = editingChannel { return .edit(selection) }
+                if let creation = childChannelCreation { return .createChild(creation) }
+                if let selection = movingChannel { return .move(selection) }
+                return nil
+            },
+            set: { next in
+                if next == nil {
+                    editingChannel = nil
+                    childChannelCreation = nil
+                    movingChannel = nil
+                }
+            }
+        )
+    }
+
+    private var activeChannelSheetAlert: Binding<ChannelSheetAlert?> {
+        Binding(
+            get: {
+                if let selection = deletingChannel { return .confirmDelete(selection) }
+                if let error = channelDeleteError { return .deleteError(error) }
+                return nil
+            },
+            set: { next in
+                if next == nil {
+                    deletingChannel = nil
+                    channelDeleteError = nil
+                }
+            }
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 11) {
@@ -1570,8 +1675,6 @@ struct HomeView: View {
         .onChange(of: avatarSelection?.id) { _ in client.endPushToTalk() }
         .onChange(of: avatarClearPresented) { _ in client.endPushToTalk() }
         .navigationBarHidden(true)
-        .sheet(isPresented: $showConnect) { ConnectView(client: client) }
-        .sheet(item: $editingBookmark) { bookmark in ConnectView(client: client, bookmark: bookmark) }
         .actionSheet(isPresented: Binding(get: { deletingBookmark != nil }, set: { if !$0 { deletingBookmark = nil } })) {
             ActionSheet(
                 title: Text(L10n.string("bookmark_delete_title")),
@@ -1585,153 +1688,167 @@ struct HomeView: View {
                 ]
             )
         }
-        .sheet(item: $channelSheet.selected, onDismiss: {
-            let next = channelSheet.didDismiss(snapshot: client.state)
-            guard client.connected, tab == 0 else { channelPrivateChatTransition.clear(); return }
-            switch next {
-            case .channel(let channel):
-                channelPrivateChatTransition.clear()
-                showChannel(channel)
-            case .privateChat(let member, _):
-                channelPrivateChatTransition.moveToSource()
-                privateChatMember = member
-            case nil:
-                channelPrivateChatTransition.clear()
+        .sheet(item: activeHomeSheet, onDismiss: {
+            if channelSheet.active {
+                let next = channelSheet.didDismiss(snapshot: client.state)
+                guard client.connected, tab == 0 else { channelPrivateChatTransition.clear(); return }
+                switch next {
+                case .channel(let channel):
+                    channelPrivateChatTransition.clear()
+                    showChannel(channel)
+                case .privateChat(let member, _):
+                    channelPrivateChatTransition.moveToSource()
+                    privateChatMember = member
+                case nil:
+                    channelPrivateChatTransition.clear()
+                }
             }
-        }) { channel in
-            let current = client.state.channels.first { $0.id == channel.id } ?? channel
-            let members = client.state.clients.filter { $0.channel == channel.id }
-            let connection = client.state.serverChatTarget
-            let layout = Self.channelSheetLayout(memberHeight: channelMemberListHeight, viewportHeight: viewportHeight)
-            VStack(spacing: 16) {
-                HStack {
-                    ChannelIcon(channel: current, size: 28)
-                    Text(current.name).font(.title3.bold()).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if channelDeleteRequest != nil {
-                        ProgressView().frame(width: 44, height: 44)
-                    } else if let target = client.state.serverChatTarget {
-                        let menuLanguage = language.selection == .system ? language.systemLanguage : language.selection
-                        ChannelManagementMenu(items: .init(target: target, channelID: channel.id,
-                            canEdit: current.canEdit != false, canDelete: current.canDelete != false, language: menuLanguage)) {
-                            manageChannel($0, id: channel.id, target: target)
-                        }.frame(width: 44, height: 44)
-                    }
-                    Button(L10n.string("action_close")) { channelSheet.selected = nil }
-                        .disabled(channelDeleteRequest != nil)
-                }.frame(height: 44)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let description = current.description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(description).font(.subheadline).foregroundColor(Palette.muted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .fixedSize(horizontal: false, vertical: true)
+        }) { sheet in
+            switch sheet {
+            case .connect:
+                ConnectView(client: client)
+            case .editBookmark(let bookmark):
+                ConnectView(client: client, bookmark: bookmark)
+            case .channel(let channel):
+                let current = client.state.channels.first { $0.id == channel.id } ?? channel
+                let members = client.state.clients.filter { $0.channel == channel.id }
+                let connection = client.state.serverChatTarget
+                let layout = Self.channelSheetLayout(memberHeight: channelMemberListHeight, viewportHeight: viewportHeight)
+                VStack(spacing: 16) {
+                    HStack {
+                        ChannelIcon(channel: current, size: 28)
+                        Text(current.name).font(.title3.bold()).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if channelDeleteRequest != nil {
+                            ProgressView().frame(width: 44, height: 44)
+                        } else if let target = client.state.serverChatTarget {
+                            let menuLanguage = language.selection == .system ? language.systemLanguage : language.selection
+                            ChannelManagementMenu(items: .init(target: target, channelID: channel.id,
+                                canEdit: current.canEdit != false, canDelete: current.canDelete != false, language: menuLanguage)) {
+                                manageChannel($0, id: channel.id, target: target)
+                            }.frame(width: 44, height: 44)
                         }
-                        if members.isEmpty {
-                            Text(L10n.string("channel_no_members")).foregroundColor(Palette.muted).frame(maxWidth: .infinity, minHeight: 52)
-                        } else {
-                            ForEach(members) { member in
-                                if let connection, member.id != client.state.ownClient,
-                                   member.conversation != nil, channelDeleteRequest == nil {
-                                    Button {
-                                        guard !channelMemberListPanning else { return }
-                                        let snapshot = client.state
-                                        guard snapshot.serverChatTarget == connection else { return }
-                                        var next = channelSheet
-                                        guard next.dismissForPrivateChat(member, channelID: channel.id, snapshot: snapshot) else { return }
-                                        channelPrivateChatTransition.capture()
-                                        var transaction = Transaction(animation: nil)
-                                        transaction.disablesAnimations = true
-                                        withTransaction(transaction) { channelSheet = next }
-                                    } label: {
+                        Button(L10n.string("action_close")) { channelSheet.selected = nil }
+                            .disabled(channelDeleteRequest != nil)
+                    }.frame(height: 44)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let description = current.description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(description).font(.subheadline).foregroundColor(Palette.muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if members.isEmpty {
+                                Text(L10n.string("channel_no_members")).foregroundColor(Palette.muted).frame(maxWidth: .infinity, minHeight: 52)
+                            } else {
+                                ForEach(members) { member in
+                                    if let connection, member.id != client.state.ownClient,
+                                       member.conversation != nil, channelDeleteRequest == nil {
+                                        Button {
+                                            guard !channelMemberListPanning else { return }
+                                            let snapshot = client.state
+                                            guard snapshot.serverChatTarget == connection else { return }
+                                            var next = channelSheet
+                                            guard next.dismissForPrivateChat(member, channelID: channel.id, snapshot: snapshot) else { return }
+                                            channelPrivateChatTransition.capture()
+                                            var transaction = Transaction(animation: nil)
+                                            transaction.disablesAnimations = true
+                                            withTransaction(transaction) { channelSheet = next }
+                                        } label: {
+                                            memberRow(member)
+                                        }
+                                        .buttonStyle(PlainButtonStyle())
+                                    } else {
                                         memberRow(member)
                                     }
-                                    .buttonStyle(PlainButtonStyle())
-                                } else {
-                                    memberRow(member)
                                 }
                             }
                         }
+                        .background(ChannelMemberListPanObserver(isPanning: $channelMemberListPanning)
+                            .allowsHitTesting(false).accessibilityHidden(true))
+                        .background(GeometryReader { proxy in
+                            Color.clear.preference(key: ChannelMemberListHeightKey.self, value: proxy.size.height)
+                        })
                     }
-                    .background(ChannelMemberListPanObserver(isPanning: $channelMemberListPanning)
-                        .allowsHitTesting(false).accessibilityHidden(true))
-                    .background(GeometryReader { proxy in
-                        Color.clear.preference(key: ChannelMemberListHeightKey.self, value: proxy.size.height)
-                    })
+                    .frame(height: layout.list)
+                    Button { channelSheet.selected = nil; join(current) } label: {
+                        Text(L10n.string("channel_join")).font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+                    }
+                        .buttonStyle(CompatProminentButtonStyle(tint: Palette.accent, cornerRadius: 14))
+                        .frame(maxWidth: .infinity)
+                        .disabled(!client.connected || client.currentChannel == channel.id || channelDeleteRequest != nil)
                 }
-                .frame(height: layout.list)
-                Button { channelSheet.selected = nil; join(current) } label: {
-                    Text(L10n.string("channel_join")).font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+                .padding(20)
+                .channelSheetBackground()
+                .onPreferenceChange(ChannelMemberListHeightKey.self) { height in
+                    guard channelSheet.selected?.id == channel.id, abs(height - channelMemberListHeight) > 0.5 else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) { channelMemberListHeight = height }
                 }
-                    .buttonStyle(CompatProminentButtonStyle(tint: Palette.accent, cornerRadius: 14))
-                    .frame(maxWidth: .infinity)
-                    .disabled(!client.connected || client.currentChannel == channel.id || channelDeleteRequest != nil)
-            }
-            .padding(20)
-            .channelSheetBackground()
-            .onPreferenceChange(ChannelMemberListHeightKey.self) { height in
-                guard channelSheet.selected?.id == channel.id, abs(height - channelMemberListHeight) > 0.5 else { return }
-                withAnimation(.easeInOut(duration: 0.2)) { channelMemberListHeight = height }
-            }
-            .compatTask(id: current.description == nil) {
-                if current.description == nil, let target = client.state.serverChatTarget {
-                    try? client.channelCommand("description", target: target, channel: current.id, request: UUID().uuidString)
+                .compatTask(id: current.description == nil) {
+                    if current.description == nil, let target = client.state.serverChatTarget {
+                        try? client.channelCommand("description", target: target, channel: current.id, request: UUID().uuidString)
+                    }
                 }
-            }
-            .onChange(of: client.state.channels.contains { $0.id == channel.id }) { present in
-                if !present {
-                    editingChannel = nil; childChannelCreation = nil; movingChannel = nil
-                    channelDeleteRequest = nil; channelSheet.selected = nil
+                .onChange(of: client.state.channels.contains { $0.id == channel.id }) { present in
+                    if !present {
+                        editingChannel = nil; childChannelCreation = nil; movingChannel = nil
+                        channelDeleteRequest = nil; channelSheet.selected = nil
+                    }
                 }
-            }
-            .onChange(of: client.channelCommandResults["delete"]) { result in
-                guard let result, result.requestId == channelDeleteRequest else { return }
-                channelDeleteRequest = nil
-                if let error = result.error { channelDeleteError = L10n.coreError(error, detail: result.detail) }
-                else { channelSheet.selected = nil }
-            }
-            .alert(isPresented: Binding(
-                get: { deletingChannel != nil }, set: { if !$0 { deletingChannel = nil } }
-            )) {
-                Alert(
-                    title: Text(L10n.string("channel_delete_title")),
-                    message: deletingChannel.map { Text(L10n.format("channel_delete_message", $0.channel.name)) },
-                    primaryButton: .destructive(Text(L10n.string("action_delete"))) {
-                        if let selection = deletingChannel { deleteChannel(selection) }
-                        deletingChannel = nil
-                    },
-                    secondaryButton: .cancel(Text(L10n.string("action_cancel"))) { deletingChannel = nil }
-                )
-            }
-            .background(
-                Color.clear
-                    .alert(isPresented: Binding(
-                        get: { channelDeleteError != nil }, set: { if !$0 { channelDeleteError = nil } }
-                    )) {
-                        Alert(
+                .onChange(of: client.channelCommandResults["delete"]) { result in
+                    guard let result, result.requestId == channelDeleteRequest else { return }
+                    channelDeleteRequest = nil
+                    if let error = result.error { channelDeleteError = L10n.coreError(error, detail: result.detail) }
+                    else { channelSheet.selected = nil }
+                }
+                .alert(item: activeChannelSheetAlert) { alert in
+                    switch alert {
+                    case .confirmDelete(let selection):
+                        return Alert(
+                            title: Text(L10n.string("channel_delete_title")),
+                            message: Text(L10n.format("channel_delete_message", selection.channel.name)),
+                            primaryButton: .destructive(Text(L10n.string("action_delete"))) {
+                                deleteChannel(selection)
+                                deletingChannel = nil
+                            },
+                            secondaryButton: .cancel(Text(L10n.string("action_cancel"))) { deletingChannel = nil }
+                        )
+                    case .deleteError(let error):
+                        return Alert(
                             title: Text(L10n.string("error_channel_delete_failed")),
-                            message: Text(channelDeleteError ?? ""),
+                            message: Text(error),
                             dismissButton: .cancel(Text(L10n.string("action_close"))) { channelDeleteError = nil }
                         )
                     }
-            )
-            .sheet(item: $editingChannel) { selection in
-                ChannelEditView(client: client, selection: selection)
-            }
-            .sheet(item: $childChannelCreation) { selection in
-                ChannelCreateView(client: client, selection: selection) { id in
-                    childChannelCreation = nil; channelSheet.selected = nil; channelToReveal = id
                 }
-            }
-            .sheet(item: $movingChannel) { selection in
-                ChannelMoveView(client: client, selection: selection)
-            }
-            .compatInteractiveDismissDisabled(channelDeleteRequest != nil)
-            .adaptiveSheetHeight(layout.sheet)
-        }
-        .sheet(item: $rootChannelCreation) { selection in
-            ChannelCreateView(client: client, selection: selection) { id in
-                rootChannelCreation = nil; channelToReveal = id
+                .sheet(item: activeChannelSubSheet) { subSheet in
+                    switch subSheet {
+                    case .edit(let selection):
+                        ChannelEditView(client: client, selection: selection)
+                    case .createChild(let selection):
+                        ChannelCreateView(client: client, selection: selection) { id in
+                            childChannelCreation = nil; channelSheet.selected = nil; channelToReveal = id
+                        }
+                    case .move(let selection):
+                        ChannelMoveView(client: client, selection: selection)
+                    }
+                }
+                .compatInteractiveDismissDisabled(channelDeleteRequest != nil)
+                .adaptiveSheetHeight(layout.sheet)
+            case .createRootChannel(let selection):
+                ChannelCreateView(client: client, selection: selection) { id in
+                    rootChannelCreation = nil; channelToReveal = id
+                }
+            case .avatar(let request):
+                AvatarSelectionPage(selection: request.id, onDismiss: {
+                    guard avatarSelection?.id == request.id else { return }
+                    Client.shared.cancelAvatarSelection(request.id)
+                    avatarSelection = nil
+                })
+                .id(request.id)
+                .onDisappear { Client.shared.cancelAvatarSelection(request.id) }
+            case .nickname:
+                NicknameEditor(client: client)
             }
         }
         .background(
@@ -1972,8 +2089,6 @@ struct HomeView: View {
                                 .foregroundColor(["failed", "clear_failed", "clear_save_failed"].contains(client.avatarStatus) ? Palette.disconnect : Palette.muted)
                         }
                     }
-                    .avatarSelectionSheet(selection: $avatarSelection)
-                    .sheet(isPresented: $nicknamePresented) { NicknameEditor(client: client) }
                     Toggle(L10n.string("settings_microphone"), isOn: Binding(get: { !client.microphoneMuted }, set: { value in Task { await client.setAudio(input: !value) } })).disabled(client.audioBusy || client.deafened)
                     Toggle(L10n.string("settings_listening"), isOn: Binding(get: { !client.deafened }, set: { value in Task { await client.setAudio(output: !value) } })).disabled(client.audioBusy)
                     VStack(alignment: .leading, spacing: 4) {
@@ -3284,7 +3399,9 @@ struct ConnectView: View {
                 }
             }.navigationTitle(L10n.string(bookmark == nil ? "bookmark_add_server" : "bookmark_edit_server")).navigationBarTitleDisplayMode(.inline)
                 .navigationBarItems(leading: Button(L10n.string("action_cancel")) { presentationMode.wrappedValue.dismiss() })
-        }.onAppear {
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+        .onAppear {
             let url = URLComponents(string: "ts://" + client.address)
             host = bookmark?.host ?? url?.host ?? ""; port = String(bookmark?.port ?? UInt16(url?.port ?? 9987))
             title = bookmark?.title ?? ""

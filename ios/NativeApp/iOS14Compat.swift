@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct CompatProminentButtonStyle: ButtonStyle {
     var tint: Color = Palette.accent
@@ -13,6 +14,7 @@ struct CompatProminentButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(tint.opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1.0) : 0.45))
             )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
@@ -293,6 +295,39 @@ extension View {
             dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         } else {
             self
+        }
+    }
+}
+
+struct CompatDocumentPicker: UIViewControllerRepresentable {
+    let onPick: (Result<URL?, Error>) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let controller = UIDocumentPickerViewController(forOpeningContentTypes: [.item])
+        controller.allowsMultipleSelection = false
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.onPick = onPick
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var onPick: (Result<URL?, Error>) -> Void
+
+        init(onPick: @escaping (Result<URL?, Error>) -> Void) {
+            self.onPick = onPick
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(.success(urls.first))
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick(.success(nil))
         }
     }
 }

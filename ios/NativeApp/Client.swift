@@ -411,6 +411,38 @@ private func coreChanged(_ context: Int) {
     lazy var audio = PhoneAudio(handle: handle)
     @Published var bookmarks: [Bookmark] = []
     private var bookmarkLoadFailed = false
+    private static func isKeychainUnavailable(_ status: OSStatus) -> Bool {
+        status == errSecMissingEntitlement || status == errSecNotAvailable
+    }
+    private func fallbackSecretURL(name: String) throws -> URL {
+        let appSupport = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var dir = appSupport.appendingPathComponent("MobileSpeak", isDirectory: true).appendingPathComponent("FallbackSecrets", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
+        return dir.appendingPathComponent(name, isDirectory: false)
+    }
+    private func writeFallbackSecret(_ data: Data, name: String) throws {
+        var url = try fallbackSecretURL(name: name)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+    private func readFallbackSecret(name: String) throws -> Data? {
+        let url = try fallbackSecretURL(name: name)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
+    }
+    private func deleteFallbackSecret(name: String) {
+        if let url = try? fallbackSecretURL(name: name) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+    private func bookmarkPasswordFallbackName(_ id: UUID) -> String {
+        "bookmark-\(id.uuidString).bin"
+    }
     private func passwordQuery(_ id: UUID) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "MobileSpeak.Bookmarks", kSecAttrAccount as String: id.uuidString]
     }
@@ -422,8 +454,20 @@ private func coreChanged(_ context: Int) {
             query[kSecValueData as String] = data
             query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let added = SecItemAdd(query as CFDictionary, nil)
-            guard added == errSecSuccess else { throw bookmarkError(.detail("error_bookmark_password_save", String(added))) }
-        } else if status != errSecSuccess { throw bookmarkError(.detail("error_bookmark_password_save", String(status))) }
+            if added == errSecSuccess {
+                deleteFallbackSecret(name: bookmarkPasswordFallbackName(id))
+            } else if Self.isKeychainUnavailable(added) {
+                try writeFallbackSecret(data, name: bookmarkPasswordFallbackName(id))
+            } else {
+                throw bookmarkError(.detail("error_bookmark_password_save", String(added)))
+            }
+        } else if status == errSecSuccess {
+            deleteFallbackSecret(name: bookmarkPasswordFallbackName(id))
+        } else if Self.isKeychainUnavailable(status) {
+            try writeFallbackSecret(data, name: bookmarkPasswordFallbackName(id))
+        } else {
+            throw bookmarkError(.detail("error_bookmark_password_save", String(status)))
+        }
     }
     func bookmarkPassword(_ bookmark: Bookmark) throws -> String {
         guard let current = bookmarks.first(where: { $0.id == bookmark.id }) else { return "" }
@@ -431,9 +475,22 @@ private func coreChanged(_ context: Int) {
         var query = passwordQuery(bookmark.id); query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return "" }
-        guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) else { throw bookmarkError(.detail("error_bookmark_password_read", String(status))) }
-        return value
+        if status == errSecSuccess {
+            guard let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
+                throw bookmarkError(.detail("error_bookmark_password_read", String(status)))
+            }
+            return value
+        }
+        if status == errSecItemNotFound || Self.isKeychainUnavailable(status) {
+            if let data = try readFallbackSecret(name: bookmarkPasswordFallbackName(bookmark.id)) {
+                guard let value = String(data: data, encoding: .utf8) else {
+                    throw bookmarkError(.detail("error_bookmark_password_read", "utf8"))
+                }
+                return value
+            }
+            return ""
+        }
+        throw bookmarkError(.detail("error_bookmark_password_read", String(status)))
     }
     private func bookmarkError(_ source: LocalizedNotice) -> NSError {
         source.error(domain: "MobileSpeak.Bookmarks", code: 1)
@@ -477,8 +534,11 @@ private func coreChanged(_ context: Int) {
             let next = bookmarks.filter { $0.id != bookmark.id }
             let data = try JSONEncoder().encode(next)
             UserDefaults.standard.set(data, forKey: "mobilespeak.server.bookmarks"); bookmarks = next
+            deleteFallbackSecret(name: bookmarkPasswordFallbackName(bookmark.id))
             let status = SecItemDelete(passwordQuery(bookmark.id) as CFDictionary)
-            if status != errSecSuccess && status != errSecItemNotFound { throw bookmarkError(.detail("error_bookmark_password_delete", String(status))) }
+            if status != errSecSuccess && status != errSecItemNotFound && !Self.isKeychainUnavailable(status) {
+                throw bookmarkError(.detail("error_bookmark_password_delete", String(status)))
+            }
         } catch { self.error = localized(error, for: .error) }
     }
     func connectBookmark(_ bookmark: Bookmark) {
@@ -1140,9 +1200,11 @@ private func coreChanged(_ context: Int) {
         var query = identityQuery; query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let code = SecItemCopyMatching(query as CFDictionary, &result)
-        if code == errSecItemNotFound { return nil }
-        guard code == errSecSuccess else { throw keychainError(code) }
-        return result as? Data
+        if code == errSecSuccess { return result as? Data }
+        if code == errSecItemNotFound || Self.isKeychainUnavailable(code) {
+            return try readFallbackSecret(name: "identity.bin")
+        }
+        throw keychainError(code)
     }
     private func saveIdentity(_ data: Data) throws {
         let code = SecItemUpdate(identityQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -1151,8 +1213,20 @@ private func coreChanged(_ context: Int) {
             query[kSecValueData as String] = data
             query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let added = SecItemAdd(query as CFDictionary, nil)
-            guard added == errSecSuccess else { throw keychainError(added) }
-        } else if code != errSecSuccess { throw keychainError(code) }
+            if added == errSecSuccess {
+                deleteFallbackSecret(name: "identity.bin")
+            } else if Self.isKeychainUnavailable(added) {
+                try writeFallbackSecret(data, name: "identity.bin")
+            } else {
+                throw keychainError(added)
+            }
+        } else if code == errSecSuccess {
+            deleteFallbackSecret(name: "identity.bin")
+        } else if Self.isKeychainUnavailable(code) {
+            try writeFallbackSecret(data, name: "identity.bin")
+        } else {
+            throw keychainError(code)
+        }
     }
     private func keychainError(_ code: OSStatus) -> NSError {
         LocalizedNotice.detail("error_identity", String(code)).error(domain: NSOSStatusErrorDomain, code: Int(code))

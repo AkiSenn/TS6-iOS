@@ -464,6 +464,35 @@ struct ChannelFilesDrawer: View {
     @ScaledMetric(relativeTo: .callout) private var actionSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var chromeSize: CGFloat = 12
     private var files: ChannelFilesState { presentation ?? client.channelFiles }
+
+    private enum ChannelFilesSheet: Identifiable {
+        case pickUpload
+        case fileAction(ChannelFileAction)
+
+        var id: String {
+            switch self {
+            case .pickUpload: return "pickUpload"
+            case .fileAction(let action): return "fileAction-\(action.id)"
+            }
+        }
+    }
+
+    private var activeSheet: Binding<ChannelFilesSheet?> {
+        Binding(
+            get: {
+                if let fileAction { return .fileAction(fileAction) }
+                if choosing { return .pickUpload }
+                return nil
+            },
+            set: { next in
+                if next == nil {
+                    fileAction = nil
+                    choosing = false
+                }
+            }
+        )
+    }
+
     var body: some View {
         let language = AppLanguage.resolve(L10n.language)
         let target = client.connected ? files.server.flatMap { server in files.channel.map {
@@ -556,16 +585,26 @@ struct ChannelFilesDrawer: View {
                 if let input { submitMutation(prompt, name: input) }
             }
         }.frame(width: 0, height: 0).accessibilityHidden(true))
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
-            guard let target = uploadTarget else { return }
-            switch result {
-            case .success(let urls): if let url = urls.first { preparing = true; Task { await client.uploadChannelFile(url, to: target); preparing = false } }
-            case .failure(let error): client.showFileError("files_choose_failed", error: error)
+        .sheet(item: activeSheet) { sheet in
+            switch sheet {
+            case .pickUpload:
+                CompatDocumentPicker { result in
+                    choosing = false
+                    guard let target = uploadTarget else { return }
+                    switch result {
+                    case .success(let url?):
+                        preparing = true
+                        Task { await client.uploadChannelFile(url, to: target); preparing = false }
+                    case .success(nil):
+                        break
+                    case .failure(let error):
+                        client.showFileError("files_choose_failed", error: error)
+                    }
+                }
+            case .fileAction(let action):
+                if action.share { ChannelFileShare(url: action.url, onClose: { fileAction = nil }) }
+                else { ChannelFileOpen(url: action.url, onFailure: { client.showFileError(.key("files_choose_failed")) }, onClose: { fileAction = nil }) }
             }
-        }
-        .sheet(item: $fileAction) { action in
-            if action.share { ChannelFileShare(url: action.url, onClose: { fileAction = nil }) }
-            else { ChannelFileOpen(url: action.url, onFailure: { client.showFileError(.key("files_choose_failed")) }, onClose: { fileAction = nil }) }
         }
     }
     private var visibleFileAlert: ChannelFileAlerts.Content? {
