@@ -2,7 +2,7 @@ name: Build unsigned iOS app
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, feat/mobilespeak-ios14]
     paths-ignore: ['**/*.md']
   pull_request:
   workflow_dispatch:
@@ -22,24 +22,26 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Build Rust static library for iOS
-        working-directory: rust/tslib_multi
+        working-directory: native
         env:
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
           IPHONEOS_DEPLOYMENT_TARGET: "14.0"
-        run: cargo build --release --target aarch64-apple-ios -p tslib-ios-ffi
+        run: cargo build --locked --release --lib --target aarch64-apple-ios
 
-      - name: Copy static library into Xcode project
+      - name: Package TeamSpeakCore.xcframework
         run: |
-          mkdir -p ios/RustLib
-          cp rust/tslib_multi/target/aarch64-apple-ios/release/libtslib_ios_ffi.a \
-             ios/RustLib/libtslib_ios_ffi.a
+          rm -rf ios/NativeCore/TeamSpeakCore.xcframework
+          mkdir -p ios/NativeCore
+          xcodebuild -create-xcframework \
+            -library native/target/aarch64-apple-ios/release/libmobilespeak_core.a \
+            -output ios/NativeCore/TeamSpeakCore.xcframework
 
       - name: Build unsigned .app with xcodebuild
         working-directory: ios
         run: |
           xcodebuild \
-            -project TS6.xcodeproj \
-            -scheme TS6 \
+            -project MobileSpeak.xcodeproj \
+            -scheme MobileSpeak \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
@@ -49,7 +51,7 @@ jobs:
       - name: Ad-hoc sign and package .ipa
         working-directory: ios
         run: |
-          APP="build/Build/Products/Release-iphoneos/TS6.app"
+          APP="build/Build/Products/Release-iphoneos/MobileSpeak.app"
           test -d "$APP" || { echo "App not found at $APP"; exit 1; }
           codesign --force --deep --sign - "$APP"
           rm -rf Payload

@@ -1,20 +1,12 @@
 # Rust build output
-rust/tslib_multi/target/
+native/target/
+native/vendor/
 
-# Static library copied in before xcodebuild (built by CI / build script)
-ios/RustLib/
+# Built xcframework copied in before xcodebuild
+ios/NativeCore/TeamSpeakCore.xcframework/
 
 # Xcode derived data
 ios/build/
-
-# TS3RustClient_iOS build outputs
-TS3RustClient_iOS/rust_lib/target/
-TS3RustClient_iOS/TS3Client/Resources/libs/libts3_rust.a
-TS3RustClient_iOS/build/
 *.ipa
 *-app.zip
-
-# Reference clones (not part of this project)
-reference/
-
 .DS_Store
